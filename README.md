@@ -1,24 +1,30 @@
 # NEXUS V9 — El Amanecer de los Gigantes
 
-## Entrega final: Operación Memoria
+## Release Candidate 1 — `v1.0.0-rc.1`
 
-La versión actual es una aplicación de escritorio en C# (Windows Forms) con perfiles e historial de partidas guardados en Microsoft SQL Server.
+Videojuego de escritorio Windows Forms desarrollado en C# y .NET Framework 4.7.2. La versión de evaluación incluye perfiles de jugador y partidas persistidas en Microsoft SQL Server.
 
-- **Código, base de datos, capturas y presentación:** [Entrega_V9/](Entrega_V9/)
-- **Guía de instalación y ejecución:** [Entrega_V9/README.md](Entrega_V9/README.md)
-- **Script de base de datos:** [Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql](Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql)
+- **Código, base de datos y evidencias:** [Entrega_V9/](Entrega_V9/)
+- **Guía de instalación, ejecución y QA:** [Entrega_V9/README.md](Entrega_V9/README.md)
+- **Script de la base de datos:** [Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql](Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql)
 - **Evidencias de guardado y recuperación:** [Entrega_V9/Evidencias/](Entrega_V9/Evidencias/)
-- **Presentación de la actividad:** [Entrega_V9/Presentacion/NEXUS_Operacion_Memoria_SQLServer.pptx](Entrega_V9/Presentacion/NEXUS_Operacion_Memoria_SQLServer.pptx)
 
-## Para ejecutar la versión actual
+## Funcionalidades
 
-1. Instala y ejecuta el motor de SQL Server.
-2. Abre Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql en SSMS y ejecútalo una vez.
-3. Para compilar el juego, abre Entrega_V9/nexus el amanecer de los gigantes.slnx con Visual Studio 2022 y el paquete de .NET Framework 4.7.2.
-4. Si la instancia SQL tiene otro nombre distinto de localhost, actualiza Data Source en App.config.
+Crear y seleccionar perfiles, iniciar expediciones en las murallas María/Rose/Sina, explorar, combatir, gestionar inventario, guardar y continuar partidas y eliminar partidas guardadas.
 
-SSMS sirve para administrar y preparar la base de datos; el proyecto C# se abre en Visual Studio. Las instrucciones completas están en el README de la entrega.
+## Inicio rápido
 
-## Material anterior
+1. Instala e inicia SQL Server Express o una instancia compatible en Windows.
+2. Ejecuta `Entrega_V9/BaseDatos/01_Crear_NexusMemoria.sql` desde SSMS o Azure Data Studio.
+3. Abre `Entrega_V9/nexus el amanecer de los gigantes.slnx` en Visual Studio 2022 con .NET Framework 4.7.2.
+4. Revisa la cadena `NexusDb` en `App.config` si SQL Server no está en `localhost`.
+5. Compila en Release y ejecuta el programa desde `bin/Release`.
 
-El código de consola y los documentos que ya estaban en la raíz y en docs/ se conservan como material de la versión anterior. Para revisar o compilar la entrega final, entra en Entrega_V9/.
+Las instrucciones completas y un recorrido para probar guardado/continuación están en [Entrega_V9/README.md](Entrega_V9/README.md). La base inicia vacía; crea un perfil de prueba desde la aplicación. La RC1 no tiene un ejecutable específico adjunto: se distribuye con instrucciones para compilar desde el código.
+
+## Mejoras y limitaciones conocidas
+
+La guía de QA y configuración se amplió para esta RC1. El progreso guardado recupera estadísticas, muralla, nivel, posición, casillas exploradas e inventario. Los enemigos transitorios se regeneran al continuar. Se requiere Windows y SQL Server local; la base se prepara manualmente, no hay modo sin conexión ni instalador. Editar y eliminar perfiles sigue pendiente en [Issue #2](https://github.com/estatnerluisramosca-coder/NEXUS2.0/issues/2).
+
+La publicación ejecutable anterior es [NEXUS v1.0.0](https://github.com/estatnerluisramosca-coder/NEXUS2.0/releases/tag/v1.0.0). Usa la guía de la RC1 para compilar el código de evaluación actual.
