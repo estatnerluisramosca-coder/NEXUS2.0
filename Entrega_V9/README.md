@@ -23,7 +23,7 @@ Release candidate `v1.0.0-rc.1` del videojuego NEXUS **El Amanecer de los Gigant
 1. Descarga o clona el repositorio y extrae el contenido si recibiste un ZIP.
 2. Inicia el servicio de SQL Server.
 3. Abre `BaseDatos/01_Crear_NexusMemoria.sql` en SSMS o Azure Data Studio y ejecútalo con una cuenta que pueda crear la base `NexusMemoria`.
-4. Verifica la cadena `NexusDb` en `nexus el amanecer de los gigantes/App.config`. El valor incluido apunta a `localhost`, usa autenticación integrada de Windows y no contiene contraseñas. Si tu instancia tiene otro nombre, cambia `Data Source` por el nombre local correcto (por ejemplo, `localhost\\SQLEXPRESS`).
+4. La configuración incluida usa `Data Source=localhost\SQLEXPRESS`, autenticación integrada de Windows y no contiene contraseñas. Si tu instancia tiene otro nombre, cambia `Data Source` en `nexus el amanecer de los gigantes/App.config` por el nombre local correcto.
 5. Mantén el equipo de ejecución autorizado para conectarse a esa instancia. En el primer inicio, la aplicación consulta la base y muestra un mensaje de conexión si no está disponible.
 
 La base se crea con tablas vacías. No hay usuarios ni contraseñas de prueba preconfigurados: crea un perfil desde el botón **CREAR PERFIL**. Para QA, usa un nombre ficticio y único, por ejemplo `QA_RC1_01`.
@@ -59,4 +59,4 @@ El repositorio contiene un paquete ejecutable de la versión anterior `v1.0.0`; 
 
 La configuración usa autenticación integrada de Windows y no guarda credenciales en el repositorio. No subas contraseñas, cadenas con secretos ni datos personales. Registra en GitHub Issues los errores que sigan pendientes, con pasos para reproducirlos y el resultado observado.
 
-Consulta [BaseDatos/README.md](BaseDatos/README.md) para el modelo de datos y [Evidencias/README.md](Evidencias/README.md) para las capturas disponibles.
+Consulta [`BaseDatos/README.md`](BaseDatos/README.md) para el modelo de datos y [`Evidencias/README.md`](Evidencias/README.md) para las capturas disponibles.
