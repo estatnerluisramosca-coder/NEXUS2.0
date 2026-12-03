@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -26,15 +26,40 @@ namespace nexus_el_amanecer_de_los_gigantes
         private Image imagenTitan;
 
         // MUSICA DE FONDO
-        private bool musicaAbierta = false;
+        private System.Windows.Media.MediaPlayer reproductorMusica;
+        private Timer timerMando;
+        private int versionXInput;
+        private bool botonLucharAnterior, botonActuarAnterior, botonObjetoAnterior, botonPerdonarAnterior;
+        private Keys direccionMandoAnterior = Keys.None;
+        private DateTime proximoMovimientoMando = DateTime.MinValue;
 
-        [DllImport("winmm.dll", CharSet = CharSet.Auto)]
-        private static extern int mciSendString(
-            string comando,
-            StringBuilder respuesta,
-            int longitud,
-            IntPtr callback
-        );
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputGamepad
+        {
+            public ushort Buttons;
+            public byte LeftTrigger, RightTrigger;
+            public short ThumbLX, ThumbLY, ThumbRX, ThumbRY;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputState { public uint PacketNumber; public XInputGamepad Gamepad; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JoystickInfoEx
+        {
+            public uint Size, Flags, X, Y, Z, R, U, V, Buttons, ButtonNumber, Pov, Reserved1, Reserved2;
+        }
+        private sealed class EstadoMando
+        {
+            public bool Conectado, Arriba, Abajo, Izquierda, Derecha, Luchar, Actuar, Objeto, Perdonar;
+        }
+
+        [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+        private static extern uint ObtenerEstadoXInput14(uint indice, out XInputState estado);
+        [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+        private static extern uint ObtenerEstadoXInput91(uint indice, out XInputState estado);
+        [DllImport("winmm.dll")]
+        private static extern uint joyGetNumDevs();
+        [DllImport("winmm.dll")]
+        private static extern uint joyGetPosEx(uint indice, ref JoystickInfoEx estado);
 
         // IMAGENES DEL JUEGO
 
@@ -89,7 +114,8 @@ namespace nexus_el_amanecer_de_los_gigantes
         private int velocidadAlma = 18;
         private int cortesRapidos;
 
-        private int RangoAmenaza { get { return Math.Max(0, dificultadMuralla + nivelOleada - 2); } }
+        private int RangoAmenaza { get { return Math.Max(1, dificultadMuralla + nivelOleada + eliminacionesOleada / 2 - 1); } }
+        private int CantidadPatronesJefe { get { return Math.Min(15, 9 + Math.Max(0, dificultadMuralla - 1) * 3 + Math.Max(0, nivelOleada - 1)); } }
 
         private class ProyectilJefe
         {
@@ -370,6 +396,7 @@ namespace nexus_el_amanecer_de_los_gigantes
         public Form1()
         {
             InitializeComponent();
+            IniciarLecturaMando();
 
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -388,6 +415,108 @@ namespace nexus_el_amanecer_de_los_gigantes
             FormClosed += (s, e) => DetenerMusica();
         }
 
+        private void IniciarLecturaMando()
+        {
+            timerMando = new Timer { Interval = 25 };
+            timerMando.Tick += (sender, args) => LeerMando();
+            timerMando.Start();
+            FormClosed += (sender, args) => { if (timerMando != null) { timerMando.Stop(); timerMando.Dispose(); timerMando = null; } };
+        }
+
+        private void LeerMando()
+        {
+            EstadoMando entrada = LeerXInput();
+            if (entrada == null) entrada = LeerJoystickGenerico();
+            if (entrada == null || !entrada.Conectado || !ContainsFocus || mapaActual == null || casillasMapa == null || partidaTerminada)
+            {
+                direccionMandoAnterior = Keys.None;
+                botonLucharAnterior = botonActuarAnterior = botonObjetoAnterior = botonPerdonarAnterior = false;
+                return;
+            }
+
+            bool enCombate = panelJefe != null && !panelJefe.IsDisposed && panelJefe.Visible;
+            if (enCombate)
+            {
+                if (entrada.Luchar && !botonLucharAnterior) AccionLuchar();
+                if (entrada.Actuar && !botonActuarAnterior) AccionActuar();
+                if (entrada.Objeto && !botonObjetoAnterior) AccionObjeto();
+                if (entrada.Perdonar && !botonPerdonarAnterior) AccionPerdonar();
+            }
+            botonLucharAnterior = entrada.Luchar;
+            botonActuarAnterior = entrada.Actuar;
+            botonObjetoAnterior = entrada.Objeto;
+            botonPerdonarAnterior = entrada.Perdonar;
+
+            Keys direccion = entrada.Arriba ? Keys.W : (entrada.Abajo ? Keys.S : (entrada.Izquierda ? Keys.A : (entrada.Derecha ? Keys.D : Keys.None)));
+            if (direccion == Keys.None) { direccionMandoAnterior = Keys.None; return; }
+            DateTime ahora = DateTime.UtcNow;
+            if (direccion != direccionMandoAnterior || ahora >= proximoMovimientoMando)
+            {
+                Form1_KeyDown(this, new KeyEventArgs(direccion));
+                proximoMovimientoMando = ahora.AddMilliseconds(enCombate ? 75 : 170);
+            }
+            direccionMandoAnterior = direccion;
+        }
+
+        private EstadoMando LeerXInput()
+        {
+            for (uint indice = 0; indice < 4; indice++)
+            {
+                XInputState estado = new XInputState();
+                uint resultado = uint.MaxValue;
+                if (versionXInput == 0 || versionXInput == 1)
+                {
+                    try { resultado = ObtenerEstadoXInput14(indice, out estado); versionXInput = 1; }
+                    catch (DllNotFoundException) { versionXInput = 2; }
+                    catch (EntryPointNotFoundException) { versionXInput = 2; }
+                }
+                if (versionXInput == 2)
+                {
+                    try { resultado = ObtenerEstadoXInput91(indice, out estado); }
+                    catch (DllNotFoundException) { versionXInput = 3; }
+                    catch (EntryPointNotFoundException) { versionXInput = 3; }
+                }
+                if (resultado != 0 || versionXInput == 3) continue;
+                ushort botones = estado.Gamepad.Buttons;
+                int x = estado.Gamepad.ThumbLX, y = estado.Gamepad.ThumbLY;
+                return new EstadoMando
+                {
+                    Conectado = true,
+                    Arriba = (botones & 0x0001) != 0 || y > 12000,
+                    Abajo = (botones & 0x0002) != 0 || y < -12000,
+                    Izquierda = (botones & 0x0004) != 0 || x < -12000,
+                    Derecha = (botones & 0x0008) != 0 || x > 12000,
+                    Luchar = (botones & 0x1000) != 0,
+                    Perdonar = (botones & 0x2000) != 0,
+                    Actuar = (botones & 0x4000) != 0,
+                    Objeto = (botones & 0x8000) != 0
+                };
+            }
+            return null;
+        }
+
+        private EstadoMando LeerJoystickGenerico()
+        {
+            uint cantidad = Math.Min(16u, joyGetNumDevs());
+            for (uint indice = 0; indice < cantidad; indice++)
+            {
+                JoystickInfoEx estado = new JoystickInfoEx { Size = (uint)Marshal.SizeOf(typeof(JoystickInfoEx)), Flags = 0xFF };
+                if (joyGetPosEx(indice, ref estado) != 0) continue;
+                int x = (int)estado.X, y = (int)estado.Y;
+                bool arriba = y < 22000, abajo = y > 43000, izquierda = x < 22000, derecha = x > 43000;
+                if (estado.Pov != 0xFFFF)
+                {
+                    arriba |= estado.Pov <= 4500 || estado.Pov >= 31500;
+                    derecha |= estado.Pov >= 4500 && estado.Pov <= 13500;
+                    abajo |= estado.Pov >= 13500 && estado.Pov <= 22500;
+                    izquierda |= estado.Pov >= 22500 && estado.Pov <= 31500;
+                }
+                uint botones = estado.Buttons;
+                return new EstadoMando { Conectado = true, Arriba = arriba, Abajo = abajo, Izquierda = izquierda, Derecha = derecha,
+                    Luchar = (botones & 0x1) != 0, Perdonar = (botones & 0x2) != 0, Actuar = (botones & 0x4) != 0, Objeto = (botones & 0x8) != 0 };
+            }
+            return null;
+        }
         private Bitmap CrearTexturaPiedra()
         {
             const int ancho = 1024, alto = 768;
@@ -528,80 +657,36 @@ namespace nexus_el_amanecer_de_los_gigantes
 
         private void IniciarMusica()
         {
-            string ruta = Path.Combine(
-                AppDomain.CurrentDomain.BaseDirectory,
-                "Musica",
-                "musica_nexus.mpeg"
-            );
-
-            if (!File.Exists(ruta))
+            string ruta = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Musica", "musica_nexus.mp3");
+            if (!File.Exists(ruta)) return;
+            try
             {
-                MessageBox.Show(
-                    "No se encontro la musica.\n\n" +
-                    "Revisa la carpeta Musica y el archivo musica_nexus.mpeg.",
-                    "NEXUS - Musica",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-
-                return;
+                reproductorMusica = new System.Windows.Media.MediaPlayer();
+                reproductorMusica.Volume = 0.28;
+                reproductorMusica.MediaEnded += (sender, args) =>
+                {
+                    if (reproductorMusica == null) return;
+                    reproductorMusica.Position = TimeSpan.Zero;
+                    reproductorMusica.Play();
+                };
+                reproductorMusica.MediaFailed += (sender, args) => DetenerMusica();
+                reproductorMusica.Open(new Uri(ruta, UriKind.Absolute));
+                reproductorMusica.Play();
             }
-
-            int resultado = mciSendString(
-                "open \"" + ruta + "\" type mpegvideo alias musicaNexus",
-                null,
-                0,
-                IntPtr.Zero
-            );
-
-            if (resultado != 0)
-            {
-                MessageBox.Show(
-                    "Windows no pudo abrir el archivo de musica.",
-                    "NEXUS - Musica",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-
-                return;
-            }
-
-            musicaAbierta = true;
-
-            mciSendString(
-                "play musicaNexus repeat",
-                null,
-                0,
-                IntPtr.Zero
-            );
+            catch { DetenerMusica(); }
         }
 
         private void DetenerMusica()
         {
-            if (musicaAbierta)
-            {
-                mciSendString(
-                    "stop musicaNexus",
-                    null,
-                    0,
-                    IntPtr.Zero
-                );
-
-                mciSendString(
-                    "close musicaNexus",
-                    null,
-                    0,
-                    IntPtr.Zero
-                );
-
-                musicaAbierta = false;
-            }
+            if (reproductorMusica == null) return;
+            try { reproductorMusica.Stop(); reproductorMusica.Close(); }
+            catch { }
+            reproductorMusica = null;
         }
 
         // ==========================================
         // CONFIGURACION GENERAL
         // ==========================================
-
         private void ConfigurarVentana()
         {
             Text = "NEXUS - El Amanecer de los Gigantes";
@@ -798,7 +883,7 @@ namespace nexus_el_amanecer_de_los_gigantes
 
             CrearEtiqueta("PERFIL ACTIVO", 830, 608, 130, 25, 9, Color.FromArgb(220, 190, 160), FontStyle.Bold);
             comboPerfiles = new ComboBox { Location=new Point(830,634), Size=new Size(240,30), DropDownStyle=ComboBoxStyle.DropDownList, Font=new Font("Segoe UI",10) };
-            comboPerfiles.SelectedIndexChanged += (s,e) => perfilActual = comboPerfiles.SelectedItem as PerfilNexus;
+            comboPerfiles.SelectedIndexChanged += (s,e) => { perfilActual = comboPerfiles.SelectedItem as PerfilNexus; if (perfilActual != null && cadete != null) cadete.Nombre = perfilActual.Nombre; };
             panelPrincipal.Controls.Add(comboPerfiles);
             Button crearPerfil = new Button { Text="CREAR PERFIL", Location=new Point(1080,633), Size=new Size(170,31), BackColor=Color.FromArgb(75,48,38), ForeColor=Color.White, Font=new Font("Segoe UI",9,FontStyle.Bold), FlatStyle=FlatStyle.Flat };
             crearPerfil.Click += (s,e) => CrearPerfil();
@@ -829,7 +914,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             {
                 comboPerfiles.Items.Clear();
                 perfilActual = null;
-                MessageBox.Show("No se pudo conectar con SQL Server. Ejecuta BaseDatos/01_Crear_NexusMemoria.sql y revisa la cadena NexusDb de App.config.\n\nDetalle: " + ex.Message,
+                MessageBox.Show("No se pudieron cargar los perfiles locales. Comprueba que haya espacio disponible y permisos de escritura.\n\nDetalle: " + ex.Message,
                     "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -853,19 +938,39 @@ namespace nexus_el_amanecer_de_los_gigantes
 
         private string SolicitarTexto(string mensaje, string titulo, string inicial)
         {
-            using (Form dialogo = new Form { Text=titulo, StartPosition=FormStartPosition.CenterParent, FormBorderStyle=FormBorderStyle.FixedDialog,
-                MinimizeBox=false, MaximizeBox=false, ShowInTaskbar=false, ClientSize=new Size(390,125) })
+            using (Form dialogo = new Form { Text = "NEXUS | Perfil", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, ClientSize = new Size(500, 230), BackColor = Color.FromArgb(17, 20, 27), Font = new Font("Segoe UI", 10) })
             {
-                Label etiqueta = new Label { Text=mensaje, Location=new Point(14,12), Size=new Size(360,24) };
-                TextBox entrada = new TextBox { Text=inicial, Location=new Point(14,41), Size=new Size(360,25), MaxLength=60 };
-                Button aceptar = new Button { Text="Aceptar", DialogResult=DialogResult.OK, Location=new Point(205,82), Size=new Size(80,28) };
-                Button cancelar = new Button { Text="Cancelar", DialogResult=DialogResult.Cancel, Location=new Point(294,82), Size=new Size(80,28) };
-                dialogo.Controls.AddRange(new Control[] { etiqueta, entrada, aceptar, cancelar });
-                dialogo.AcceptButton=aceptar; dialogo.CancelButton=cancelar;
-                return dialogo.ShowDialog(this)==DialogResult.OK ? entrada.Text.Trim() : null;
+                dialogo.Paint += (sender, args) =>
+                {
+                    args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (LinearGradientBrush fondo = new LinearGradientBrush(dialogo.ClientRectangle, Color.FromArgb(24, 28, 37), Color.FromArgb(13, 16, 22), LinearGradientMode.Vertical)) args.Graphics.FillRectangle(fondo, dialogo.ClientRectangle);
+                    using (Pen borde = new Pen(Color.FromArgb(140, 133, 91, 53), 1)) args.Graphics.DrawRectangle(borde, 0, 0, dialogo.Width - 1, dialogo.Height - 1);
+                };
+                Panel cabecera = new Panel { Location = new Point(1, 1), Size = new Size(498, 40), BackColor = Color.FromArgb(9, 12, 18) };
+                dialogo.Controls.Add(cabecera);
+                Label marca = new Label { Text = "NEXUS  /  NUEVO PERFIL", Location = new Point(17, 0), Size = new Size(430, 40), ForeColor = Color.FromArgb(203, 166, 104), Font = new Font("Segoe UI", 9, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
+                cabecera.Controls.Add(marca);
+                Button cerrar = new Button { Text = "×", Location = new Point(456, 5), Size = new Size(32, 30), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(9, 12, 18), ForeColor = Color.FromArgb(185, 190, 198), Font = new Font("Segoe UI", 14), DialogResult = DialogResult.Cancel, TabStop = false };
+                cerrar.FlatAppearance.BorderSize = 0; cerrar.FlatAppearance.MouseOverBackColor = Color.FromArgb(133, 48, 45); cerrar.Click += (sender, args) => dialogo.Close(); cabecera.Controls.Add(cerrar);
+                Label encabezado = new Label { Text = titulo.ToUpperInvariant(), Location = new Point(27, 59), Size = new Size(440, 29), ForeColor = Color.FromArgb(239, 221, 187), Font = new Font("Segoe UI", 13, FontStyle.Bold), BackColor = Color.Transparent };
+                dialogo.Controls.Add(encabezado);
+                Label etiqueta = new Label { Text = mensaje, Location = new Point(29, 96), Size = new Size(440, 24), ForeColor = Color.FromArgb(190, 196, 204), Font = new Font("Segoe UI", 9), BackColor = Color.Transparent };
+                dialogo.Controls.Add(etiqueta);
+                TextBox entrada = new TextBox { Text = inicial, Location = new Point(29, 124), Size = new Size(440, 30), MaxLength = 60, BackColor = Color.FromArgb(26, 31, 40), ForeColor = Color.FromArgb(240, 232, 215), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10) };
+                dialogo.Controls.Add(entrada);
+                Panel pie = new Panel { Location = new Point(1, 169), Size = new Size(498, 60), BackColor = Color.FromArgb(12, 15, 21), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+                pie.Paint += (sender, args) => { using (Pen linea = new Pen(Color.FromArgb(110, 137, 91, 58))) args.Graphics.DrawLine(linea, 0, 0, pie.Width, 0); };
+                dialogo.Controls.Add(pie);
+                Button aceptar = new Button { Text = "CREAR PERFIL", DialogResult = DialogResult.OK, Location = new Point(232, 12), Size = new Size(128, 35), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(103, 43, 39), ForeColor = Color.FromArgb(250, 226, 186), Font = new Font("Segoe UI", 8, FontStyle.Bold), Cursor = Cursors.Hand };
+                aceptar.FlatAppearance.BorderColor = Color.FromArgb(193, 144, 76); aceptar.FlatAppearance.BorderSize = 1; aceptar.FlatAppearance.MouseOverBackColor = Color.FromArgb(129, 52, 44);
+                Button cancelar = new Button { Text = "CANCELAR", DialogResult = DialogResult.Cancel, Location = new Point(370, 12), Size = new Size(100, 35), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(34, 39, 48), ForeColor = Color.FromArgb(207, 211, 217), Font = new Font("Segoe UI", 8, FontStyle.Bold), Cursor = Cursors.Hand };
+                cancelar.FlatAppearance.BorderColor = Color.FromArgb(76, 83, 94); cancelar.FlatAppearance.BorderSize = 1; cancelar.FlatAppearance.MouseOverBackColor = Color.FromArgb(47, 54, 65);
+                pie.Controls.Add(aceptar); pie.Controls.Add(cancelar);
+                dialogo.AcceptButton = aceptar; dialogo.CancelButton = cancelar;
+                dialogo.Shown += (sender, args) => { entrada.Focus(); entrada.SelectAll(); };
+                return dialogo.ShowDialog(this) == DialogResult.OK ? entrada.Text.Trim() : null;
             }
         }
-
         private PartidaNexus SeleccionarPartida(bool incluirTerminadas)
         {
             if (perfilActual == null)
@@ -885,27 +990,63 @@ namespace nexus_el_amanecer_de_los_gigantes
                 MessageBox.Show("Este perfil no tiene partidas guardadas para esta acción.", "NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return null;
             }
-            using (Form dialogo = new Form { Text="Partidas de " + perfilActual.Nombre, StartPosition=FormStartPosition.CenterParent,
-                FormBorderStyle=FormBorderStyle.FixedDialog, MinimizeBox=false, MaximizeBox=false, ShowInTaskbar=false, ClientSize=new Size(600,300) })
-            using (ListBox lista = new ListBox { Location=new Point(12,12), Size=new Size(576,225), Font=new Font("Segoe UI",10) })
+            using (Form dialogo = new Form { Text = "NEXUS | Partidas", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, ClientSize = new Size(650, 420), BackColor = Color.FromArgb(17, 20, 27), Font = new Font("Segoe UI", 10) })
+            using (ListBox lista = new ListBox { Location = new Point(22, 104), Size = new Size(606, 244), Font = new Font("Segoe UI", 10), BackColor = Color.FromArgb(20, 24, 32), ForeColor = Color.FromArgb(226, 220, 208), BorderStyle = BorderStyle.FixedSingle, IntegralHeight = false, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 32 })
             {
+                dialogo.Paint += (sender, args) =>
+                {
+                    args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (LinearGradientBrush fondo = new LinearGradientBrush(dialogo.ClientRectangle, Color.FromArgb(25, 29, 38), Color.FromArgb(12, 15, 21), LinearGradientMode.Vertical)) args.Graphics.FillRectangle(fondo, dialogo.ClientRectangle);
+                    using (Pen borde = new Pen(Color.FromArgb(140, 133, 91, 53), 1)) args.Graphics.DrawRectangle(borde, 0, 0, dialogo.Width - 1, dialogo.Height - 1);
+                };
+                Panel cabecera = new Panel { Location = new Point(1, 1), Size = new Size(648, 42), BackColor = Color.FromArgb(9, 12, 18) };
+                dialogo.Controls.Add(cabecera);
+                Label marca = new Label { Text = "NEXUS  /  ARCHIVO DE EXPEDICIONES", Location = new Point(18, 0), Size = new Size(570, 42), ForeColor = Color.FromArgb(203, 166, 104), Font = new Font("Segoe UI", 9, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
+                cabecera.Controls.Add(marca);
+                Button cerrar = new Button { Text = "×", Location = new Point(608, 5), Size = new Size(32, 30), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(9, 12, 18), ForeColor = Color.FromArgb(185, 190, 198), Font = new Font("Segoe UI", 14), DialogResult = DialogResult.Cancel, TabStop = false };
+                cerrar.FlatAppearance.BorderSize = 0;
+                cerrar.FlatAppearance.MouseOverBackColor = Color.FromArgb(133, 48, 45);
+                cerrar.Click += (sender, args) => dialogo.Close();
+                cabecera.Controls.Add(cerrar);
+                Label tituloLista = new Label { Text = "PARTIDAS GUARDADAS", Location = new Point(24, 57), Size = new Size(360, 28), ForeColor = Color.FromArgb(239, 221, 187), Font = new Font("Segoe UI", 12, FontStyle.Bold), BackColor = Color.Transparent };
+                dialogo.Controls.Add(tituloLista);
+                Label perfil = new Label { Text = "PERFIL  ·  " + perfilActual.Nombre.ToUpperInvariant(), Location = new Point(372, 59), Size = new Size(250, 24), ForeColor = Color.FromArgb(151, 158, 169), Font = new Font("Segoe UI", 8, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight, BackColor = Color.Transparent };
+                dialogo.Controls.Add(perfil);
                 foreach (PartidaNexus partida in partidas) lista.Items.Add(partida);
-                lista.SelectedIndex=0;
-                Button aceptar = new Button { Text="Seleccionar", DialogResult=DialogResult.OK, Location=new Point(390,253), Size=new Size(95,30) };
-                Button cancelar = new Button { Text="Cancelar", DialogResult=DialogResult.Cancel, Location=new Point(493,253), Size=new Size(95,30) };
-                dialogo.Controls.AddRange(new Control[] { lista, aceptar, cancelar });
-                dialogo.AcceptButton=aceptar; dialogo.CancelButton=cancelar;
-                return dialogo.ShowDialog(this)==DialogResult.OK ? lista.SelectedItem as PartidaNexus : null;
+                lista.SelectedIndex = 0;
+                lista.DrawItem += (sender, args) =>
+                {
+                    if (args.Index < 0) return;
+                    bool seleccionado = (args.State & DrawItemState.Selected) == DrawItemState.Selected;
+                    Color fondoFila = seleccionado ? Color.FromArgb(74, 43, 37) : Color.FromArgb(20, 24, 32);
+                    Color tinta = seleccionado ? Color.FromArgb(250, 224, 184) : Color.FromArgb(221, 222, 224);
+                    using (Brush fondoFilaPincel = new SolidBrush(fondoFila)) args.Graphics.FillRectangle(fondoFilaPincel, args.Bounds);
+                    using (Brush textoPincel = new SolidBrush(tinta)) args.Graphics.DrawString(lista.Items[args.Index].ToString(), lista.Font, textoPincel, args.Bounds.X + 12, args.Bounds.Y + 7);
+                    if (seleccionado) using (Pen contorno = new Pen(Color.FromArgb(165, 132, 76))) args.Graphics.DrawRectangle(contorno, args.Bounds.X, args.Bounds.Y, args.Bounds.Width - 1, args.Bounds.Height - 1);
+                };
+                dialogo.Controls.Add(lista);
+                Panel pie = new Panel { Location = new Point(1, 366), Size = new Size(648, 53), BackColor = Color.FromArgb(12, 15, 21), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+                pie.Paint += (sender, args) => { using (Pen linea = new Pen(Color.FromArgb(110, 137, 91, 58))) args.Graphics.DrawLine(linea, 0, 0, pie.Width, 0); };
+                dialogo.Controls.Add(pie);
+                Button aceptar = new Button { Text = "SELECCIONAR", DialogResult = DialogResult.OK, Location = new Point(390, 9), Size = new Size(125, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(103, 43, 39), ForeColor = Color.FromArgb(250, 226, 186), Font = new Font("Segoe UI", 9, FontStyle.Bold), Cursor = Cursors.Hand };
+                aceptar.FlatAppearance.BorderColor = Color.FromArgb(193, 144, 76); aceptar.FlatAppearance.BorderSize = 1; aceptar.FlatAppearance.MouseOverBackColor = Color.FromArgb(129, 52, 44);
+                Button cancelar = new Button { Text = "CANCELAR", DialogResult = DialogResult.Cancel, Location = new Point(526, 9), Size = new Size(105, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(34, 39, 48), ForeColor = Color.FromArgb(207, 211, 217), Font = new Font("Segoe UI", 9, FontStyle.Bold), Cursor = Cursors.Hand };
+                cancelar.FlatAppearance.BorderColor = Color.FromArgb(76, 83, 94); cancelar.FlatAppearance.BorderSize = 1; cancelar.FlatAppearance.MouseOverBackColor = Color.FromArgb(47, 54, 65);
+                aceptar.Click += (sender, args) => { if (lista.SelectedItem == null) dialogo.DialogResult = DialogResult.None; };
+                pie.Controls.Add(aceptar); pie.Controls.Add(cancelar);
+                dialogo.Controls.Add(lista);
+                dialogo.AcceptButton = aceptar;
+                dialogo.CancelButton = cancelar;
+                return dialogo.ShowDialog(this) == DialogResult.OK ? lista.SelectedItem as PartidaNexus : null;
             }
         }
-
         private void ContinuarPartida()
         {
             PartidaNexus partida = SeleccionarPartida(false);
             if (partida == null) return;
             partidaIdActual = partida.Id;
             perfilIdPartidaActual = partida.PerfilId;
-            cadete = new Cadete("Eren Jaeger");
+            cadete = new Cadete(perfilActual == null ? "Cadete" : perfilActual.Nombre);
             cadete.RestaurarEstado(partida.Salud, partida.Energia, partida.Ataque, partida.Experiencia,
                 partida.Escudos, partida.Materiales, partida.Suministros, partida.Inventario);
             partidaPendiente = partida;
@@ -916,8 +1057,8 @@ namespace nexus_el_amanecer_de_los_gigantes
         {
             PartidaNexus partida = SeleccionarPartida(true);
             if (partida == null) return;
-            if (MessageBox.Show("¿Eliminar la partida de " + partida.Muralla + "? Esta acción no se puede deshacer.",
-                "Eliminar partida", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (MostrarConfirmacionEscurridiza("¿Eliminar la partida de " + partida.Muralla + "? Esta acción no se puede deshacer.",
+                "Eliminar partida", MessageBoxIcon.Warning) != DialogResult.Yes) return;
             try
             {
                 persistencia.EliminarPartida(partida.Id, partida.PerfilId);
@@ -972,7 +1113,7 @@ namespace nexus_el_amanecer_de_los_gigantes
                 if (!avisoPersistenciaMostrado)
                 {
                     avisoPersistenciaMostrado=true;
-                    MessageBox.Show("No se pudo guardar el progreso en SQL Server. La partida seguirá abierta; revisa la conexión y vuelve a guardar.\n\nDetalle: " + ex.Message,
+                    MessageBox.Show("No se pudo guardar el progreso local. La partida seguirá abierta; revisa el espacio disponible y vuelve a guardar.\n\nDetalle: " + ex.Message,
                         "Error al guardar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
@@ -993,7 +1134,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             partidaIdActual = 0;
             perfilIdPartidaActual = 0;
             partidaPendiente = null;
-            cadete = new Cadete("Eren Jaeger");
+            cadete = new Cadete(perfilActual == null ? "Cadete" : perfilActual.Nombre);
 
             escenaActual = 0;
             partidaTerminada = false;
@@ -1220,7 +1361,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             botonEntrar.Click += (s, e) =>
             {
                 if (cadete == null)
-                    cadete = new Cadete("Eren Jaeger");
+                    cadete = new Cadete(perfilActual == null ? "Cadete" : perfilActual.Nombre);
 
                 MostrarMapaMuralla(murallaSeleccionada);
             };
@@ -1391,7 +1532,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             murallaActual = nombre;
             partidaTerminada = false;
 
-            if (cadete == null) cadete = new Cadete("Eren Jaeger");
+            if (cadete == null) cadete = new Cadete(perfilActual == null ? "Cadete" : perfilActual.Nombre);
 
             giganteDerrotado = false;
             enemigosMapa.Clear();
@@ -1400,6 +1541,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             tiempoOleada = 0;
             nivelOleada = 1;
             dificultadMuralla = nombre == "MARIA" ? 1 : (nombre == "ROSE" ? 2 : 3);
+            ataquesJefe = 0;
             danioDisparo = cadete.Ataque;
 
             if (nombre == "MARIA")
@@ -1685,7 +1827,7 @@ namespace nexus_el_amanecer_de_los_gigantes
                 {
                     partidaIdActual=0;
                     perfilIdPartidaActual=0;
-                    MessageBox.Show("No se pudo crear el registro de la partida en SQL Server.\n\n" + ex.Message, "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("No se pudo crear la partida local.\n\n" + ex.Message, "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
 
@@ -1871,9 +2013,9 @@ namespace nexus_el_amanecer_de_los_gigantes
             if (!combateActivo || mapaActual == null || panelMejoras != null) return;
             tiempoOleada++;
             int rango=RangoAmenaza;
-            int intervaloAparicion=Math.Max(22,45-rango*4);
-            int limiteHorda=Math.Min(12,7+rango);
-            int intervaloMovimiento=Math.Max(5,10-rango/2);
+            int intervaloAparicion=Math.Max(16,45-rango*5);
+            int limiteHorda=Math.Min(15,7+rango*2);
+            int intervaloMovimiento=Math.Max(3,10-rango);
             if (tiempoOleada % intervaloAparicion == 0 && enemigosMapa.Count < limiteHorda) CrearEnemigoMapa();
             if (tiempoOleada % intervaloMovimiento == 0) MoverHorda();
 
@@ -1908,7 +2050,7 @@ namespace nexus_el_amanecer_de_los_gigantes
         private void AgregarEnemigo(int fila, int columna)
         {
             int rango=RangoAmenaza;
-            enemigosMapa.Add(new EnemigoMapa { Fila=fila, Columna=columna, Vida=35+eliminacionesOleada*3+rango*11 });
+            enemigosMapa.Add(new EnemigoMapa { Fila=fila, Columna=columna, Vida=40+eliminacionesOleada*5+rango*15 });
         }
 
         private EnemigoMapa BuscarEnemigo(int fila, int columna)
@@ -1928,8 +2070,8 @@ namespace nexus_el_amanecer_de_los_gigantes
         private void AbrirCombateJefe(EnemigoMapa enemigo)
         {
             if(panelJefe!=null&&!panelJefe.IsDisposed&&panelJefe.Visible)return;
-            timerSupervivencia.Stop();jefeActual=enemigo;vidaMaximaJefe=Math.Max(180+RangoAmenaza*18,enemigo.Vida*(3+Math.Min(2,RangoAmenaza/2)));vidaJefe=vidaMaximaJefe;
-            ticksJefe=0;esquivoGolpeJefe=false;debilitarJefe=false;turnoEnemigoJefe=false;ataquesJefe=0;proyectilesJefe.Clear();
+            timerSupervivencia.Stop();jefeActual=enemigo;vidaMaximaJefe=Math.Max(220+RangoAmenaza*30,enemigo.Vida*(4+Math.Min(4,RangoAmenaza/2)));vidaJefe=vidaMaximaJefe;
+            ticksJefe=0;esquivoGolpeJefe=false;debilitarJefe=false;turnoEnemigoJefe=false;proyectilesJefe.Clear();
             almaX=580;almaY=315;
             AgregarRegistro("CONTACTO: El Gigante te alcanzo. Comienza el duelo.");
             panelJefe=new PanelSuave {Dock=DockStyle.Fill,BackColor=Color.FromArgb(5,6,10)};panelPrincipal.Controls.Add(panelJefe);panelJefe.BringToFront();
@@ -1979,7 +2121,7 @@ namespace nexus_el_amanecer_de_los_gigantes
         private void AccionPerdonar(){if(turnoEnemigoJefe)return;if(vidaJefe>vidaMaximaJefe/4){textoAvisoJefe.Text="EL GIGANTE TODAVIA QUIERE LUCHAR";IniciarTurnoJefe();return;}TerminarCombateJefe(true);}
 
         private void IniciarTurnoJefe()
-        {turnoEnemigoJefe=true;duracionTurnoJefe=90;ticksAtaqueJefe=0;ataquesJefe++;patronJefe=(ataquesJefe-1)%9;proyectilesJefe.Clear();foreach(Control c in panelJefe.Controls)if(c is Button)c.Enabled=false;string[] avisos={"LLUVIA DE METEOROS · ESQUIVA CON WASD","BARRIDO LATERAL · MUEVE EL CORAZON","PROYECTILES GUIADOS · CAMBIA DE RUMBO","ESPIRAL DEL NUCLEO · NO TE QUEDES QUIETO","ABANICO DE GOLPES · BUSCA LOS HUECOS","ANILLO DEL NUCLEO · ABRETE PASO","CRUZ DE ACERO · CAMBIA DE CARRIL","TRIPLE RASTREO · MUEVETE EN ZIGZAG","OLEADA DE BRECHAS · ENCUENTRA EL HUECO"};textoAvisoJefe.Text=avisos[patronJefe];zonaJefe.Invalidate();}
+        {turnoEnemigoJefe=true;duracionTurnoJefe=Math.Max(58,78-Math.Min(20,RangoAmenaza*4));ticksAtaqueJefe=0;ataquesJefe++;patronJefe=(ataquesJefe-1)%CantidadPatronesJefe;proyectilesJefe.Clear();foreach(Control c in panelJefe.Controls)if(c is Button)c.Enabled=false;string[] avisos={"LLUVIA DE METEOROS · ESQUIVA CON WASD","BARRIDO LATERAL · MUEVE EL CORAZON","PROYECTILES GUIADOS · CAMBIA DE RUMBO","ESPIRAL DEL NUCLEO · NO TE QUEDES QUIETO","ABANICO DE GOLPES · BUSCA LOS HUECOS","ANILLO DEL NUCLEO · ABRETE PASO","CRUZ DE ACERO · CAMBIA DE CARRIL","TRIPLE RASTREO · MUEVETE EN ZIGZAG","OLEADA DE BRECHAS · ENCUENTRA EL HUECO","LLUVIA DIAGONAL · CRUZA EL CAMPO","DOBLE BARRIDO · CAMBIA DE CARRIL","PULSO DEL NUCLEO · ESQUIVA EL CENTRO","PINZA DE PROYECTILES · BUSCA LA SALIDA","ESPIRAL DOBLE · NO DEJES DE MOVERTE","MURO Y BRECHA · LOCALIZA EL HUECO"};textoAvisoJefe.Text=avisos[patronJefe]+"  ·  PATRON "+(patronJefe+1)+"/"+CantidadPatronesJefe;zonaJefe.Invalidate();}
 
         private void MoverCadeteEnCombate(Keys tecla)
         {
@@ -1995,14 +2137,14 @@ namespace nexus_el_amanecer_de_los_gigantes
             if(turnoEnemigoJefe)
             {
                 ticksAtaqueJefe++;
-                int[] intervalos={5,6,7,6,24,28,24,13,20};
+                int reduccion=Math.Min(4,RangoAmenaza);int[] intervalos={Math.Max(2,4-reduccion/2),Math.Max(3,5-reduccion/2),Math.Max(3,6-reduccion/2),Math.Max(3,5-reduccion/2),Math.Max(10,18-RangoAmenaza*2),Math.Max(12,20-RangoAmenaza*2),Math.Max(10,18-RangoAmenaza*2),Math.Max(6,11-reduccion),Math.Max(10,17-RangoAmenaza*2),Math.Max(4,8-reduccion/2),Math.Max(4,9-reduccion/2),Math.Max(5,9-reduccion/2),Math.Max(5,10-reduccion/2),Math.Max(4,8-reduccion/2),Math.Max(4,9-reduccion/2)};
                 if(ticksAtaqueJefe%intervalos[patronJefe]==0)CrearProyectilJefe();
                 for(int i=proyectilesJefe.Count-1;i>=0;i--)
                 {
                     ProyectilJefe p=proyectilesJefe[i];p.X+=p.VX;p.Y+=p.VY;
                     if(p.X<300||p.X>860||p.Y<230||p.Y>400){proyectilesJefe.RemoveAt(i);continue;}
                     if(invulnerabilidadJefe==0&&Math.Abs(p.X-almaX)<15+p.Tamano&&Math.Abs(p.Y-almaY)<15+p.Tamano)
-                    {cadete.RecibirDanio(8+RangoAmenaza*2);invulnerabilidadJefe=12;proyectilesJefe.RemoveAt(i);ActualizarEstadoJefe();if(!cadete.Vivo){FinalizarDerrota();return;}}
+                    {cadete.RecibirDanio(10+RangoAmenaza*3);invulnerabilidadJefe=12;proyectilesJefe.RemoveAt(i);ActualizarEstadoJefe();if(!cadete.Vivo){FinalizarDerrota();return;}}
                 }
                 if(invulnerabilidadJefe>0)invulnerabilidadJefe--;
                 duracionTurnoJefe--;
@@ -2033,9 +2175,21 @@ namespace nexus_el_amanecer_de_los_gigantes
             {for(int i=-2;i<=2;i++){if(i!=0)proyectilesJefe.Add(new ProyectilJefe {X=300,Y=315+i*18,VX=debilitarJefe?8.0f:10.0f,VY=0,Tamano=7});if(i!=0)proyectilesJefe.Add(new ProyectilJefe {X=580+i*18,Y=230,VX=0,VY=debilitarJefe?8.0f:10.0f,Tamano=7});}}
             else if(patronJefe==7)
             {double a=Math.Atan2(almaY-315,almaX-580);float velocidad=debilitarJefe?8.0f:10.0f;for(int i=-1;i<=1;i++){double angulo=a+i*.22;proyectilesJefe.Add(new ProyectilJefe {X=580,Y=315,VX=(float)Math.Cos(angulo)*velocidad,VY=(float)Math.Sin(angulo)*velocidad,Tamano=7});}}
+            else if(patronJefe==8)
+            {int hueco=azarCombate.Next(5);bool desdeIzquierda=(ataquesJefe%2)==1;for(int i=0;i<5;i++)if(i!=hueco)proyectilesJefe.Add(new ProyectilJefe {X=desdeIzquierda?300:860,Y=250+i*34,VX=desdeIzquierda?(debilitarJefe?8.0f:9.5f):(debilitarJefe?-8.0f:-9.5f),VY=0,Tamano=8});}
+            else if(patronJefe==9)
+            {for(int i=0;i<4;i++)proyectilesJefe.Add(new ProyectilJefe {X=azarCombate.Next(izquierda,derecha),Y=235,VX=debilitarJefe?2.8f:-2.8f,VY=debilitarJefe?5.5f:7.2f,Tamano=7});}
+            else if(patronJefe==10)
+            {int carril=azarCombate.Next(3);for(int i=0;i<3;i++)if(i!=carril)for(int lado=0;lado<2;lado++)proyectilesJefe.Add(new ProyectilJefe {X=lado==0?300:860,Y=260+i*45,VX=lado==0?9.0f:-9.0f,VY=0,Tamano=8});}
+            else if(patronJefe==11)
+            {for(int i=0;i<8;i++){double a=i*Math.PI/4+ataquesJefe*.3;float v=debilitarJefe?6.5f:8.5f;proyectilesJefe.Add(new ProyectilJefe {X=580,Y=315,VX=(float)Math.Cos(a)*v,VY=(float)Math.Sin(a)*v,Tamano=7});}}
+            else if(patronJefe==12)
+            {for(int i=0;i<3;i++){int y=250+i*55;proyectilesJefe.Add(new ProyectilJefe {X=300,Y=y,VX=debilitarJefe?7.0f:9.0f,VY=0,Tamano=8});proyectilesJefe.Add(new ProyectilJefe {X=860,Y=y+25,VX=debilitarJefe?-7.0f:-9.0f,VY=0,Tamano=8});}}
+            else if(patronJefe==13)
+            {for(int i=0;i<6;i++){double a=i*Math.PI/3+ataquesJefe*.45;float v=debilitarJefe?6.0f:8.0f;proyectilesJefe.Add(new ProyectilJefe {X=580,Y=315,VX=(float)Math.Cos(a)*v,VY=(float)Math.Sin(a)*v,Tamano=7});}double objetivo=Math.Atan2(almaY-315,almaX-580);proyectilesJefe.Add(new ProyectilJefe {X=580,Y=315,VX=(float)Math.Cos(objetivo)*10,VY=(float)Math.Sin(objetivo)*10,Tamano=8});}
             else
             {int hueco=azarCombate.Next(5);bool desdeIzquierda=(ataquesJefe%2)==1;for(int i=0;i<5;i++)if(i!=hueco)proyectilesJefe.Add(new ProyectilJefe {X=desdeIzquierda?300:860,Y=250+i*34,VX=desdeIzquierda?(debilitarJefe?8.0f:9.5f):(debilitarJefe?-8.0f:-9.5f),VY=0,Tamano=8});}
-            float factor=1f+Math.Min(.25f,RangoAmenaza*.05f);
+            float factor=1.25f+Math.Min(1.25f,RangoAmenaza*.14f);
             for(int i=primeroNuevo;i<proyectilesJefe.Count;i++){proyectilesJefe[i].VX*=factor;proyectilesJefe[i].VY*=factor;}
         }
 
@@ -2050,7 +2204,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             int sacudida=destelloJefe?(ticksJefe%2==0?7:-7):0;
             using(Brush sombra=new SolidBrush(Color.FromArgb(65,0,0,0)))g.FillEllipse(sombra,70,360,160,24);
             if(imagenEren!=null){int erenSalto=(int)(Math.Sin(ticksJefe/7.0)*3);g.DrawImage(imagenEren,new Rectangle(82,175+erenSalto,145,185));}
-            using(Font etiqueta=new Font("Consolas",10,FontStyle.Bold))using(Brush color=new SolidBrush(Color.FromArgb(236,173,156)))g.DrawString("EREN JAEGER",etiqueta,color,72,365);
+            using(Font etiqueta=new Font("Consolas",10,FontStyle.Bold))using(Brush color=new SolidBrush(Color.FromArgb(236,173,156)))g.DrawString(cadete == null ? "CADETE" : cadete.Nombre.ToUpperInvariant(),etiqueta,color,72,365);
             DibujarGigante(g,580+sacudida,105+salto,destelloJefe);
             using(Font nombre=new Font("Consolas",10,FontStyle.Bold))using(Brush color=new SolidBrush(Color.FromArgb(244,174,80)))g.DrawString("TITAN DE ATAQUE",nombre,color,492,195);
             Rectangle caja=new Rectangle(300,230,560,170);
@@ -2418,13 +2572,13 @@ namespace nexus_el_amanecer_de_los_gigantes
         {
             if (cadete == null)
             {
-                cadete = new Cadete("Eren Jaeger");
+                cadete = new Cadete(perfilActual == null ? "Cadete" : perfilActual.Nombre);
             }
 
             PrepararPanel();
             panelPrincipal.BackColor = Color.FromArgb(10, 15, 22);
             CrearEtiqueta("CUERPO DE EXPLORACION  /  ARCHIVO DE SOLDADO",65,42,790,25,10,Color.FromArgb(210,93,80),FontStyle.Bold);
-            CrearEtiqueta("EREN JAEGER",65,77,790,60,32,Color.FromArgb(239,226,202),FontStyle.Bold);
+            CrearEtiqueta(cadete.Nombre.ToUpperInvariant(),65,77,790,60,32,Color.FromArgb(239,226,202),FontStyle.Bold);
             CrearEtiqueta("PERFIL DE COMBATE  ·  REGISTRO NEXUS",68,138,650,28,11,Color.Silver,FontStyle.Regular);
 
             if(imagenEren!=null){PictureBox retrato=new PictureBox {Image=imagenEren,SizeMode=PictureBoxSizeMode.Zoom,Location=new Point(1110,58),Size=new Size(145,175),BackColor=Color.Transparent};panelPrincipal.Controls.Add(retrato);}
@@ -2438,7 +2592,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             Label recursos=new Label {Text="ESCUDOS     "+cadete.Escudos+"\r\nMATERIALES  "+cadete.Materiales+"\r\nSUMINISTROS "+cadete.Suministros+"\r\nOBJETOS     "+cadete.CantidadObjetos(),Location=new Point(28,65),Size=new Size(430,105),Font=new Font("Consolas",12,FontStyle.Bold),ForeColor=Color.Gainsboro,BackColor=Color.Transparent};equipo.Controls.Add(recursos);
             Label arma=new Label {Text="EQUIPO ACTIVO\r\nDispositivo de maniobras\r\nCombo rapido x2\r\n\r\nESTADO  "+(cadete.Vivo?"EN SERVICIO":"FUERA DE COMBATE"),Location=new Point(525,65),Size=new Size(440,110),Font=new Font("Segoe UI",11),ForeColor=Color.Gainsboro,BackColor=Color.Transparent};equipo.Controls.Add(arma);
             Button volver=new Button {Text="VOLVER",Location=new Point(65,580),Size=new Size(230,54),BackColor=Color.FromArgb(39,47,58),ForeColor=Color.White,Font=new Font("Segoe UI",11,FontStyle.Bold),FlatStyle=FlatStyle.Flat};volver.FlatAppearance.BorderColor=Color.FromArgb(191,151,96);volver.Click+=(s,e)=>MostrarMenuPrincipal();panelPrincipal.Controls.Add(volver);
-            CrearEtiqueta("E  ·  EREN JAEGER  /  UNIDAD DE RECONOCIMIENTO",340,594,730,28,10,Color.FromArgb(166,173,181),FontStyle.Bold);
+            CrearEtiqueta("E  ·  " + cadete.Nombre.ToUpperInvariant() + "  /  UNIDAD DE RECONOCIMIENTO",340,594,730,28,10,Color.FromArgb(166,173,181),FontStyle.Bold);
             return;
         }
 
@@ -2475,12 +2629,141 @@ namespace nexus_el_amanecer_de_los_gigantes
         private void FinalizarVictoria(){MostrarPantallaFinal(true);}
 
         private void FinalizarDerrota(){MostrarPantallaFinal(false);}
+        private DialogResult MostrarConfirmacionEscurridiza(string mensaje, string titulo, MessageBoxIcon tipoIcono)
+        {
+            using (DialogoConfirmacionEscurridiza dialogo = new DialogoConfirmacionEscurridiza(mensaje, titulo, tipoIcono))
+                return dialogo.ShowDialog(this);
+        }
+
+        private sealed class DialogoConfirmacionEscurridiza : Form
+        {
+            private readonly Panel zonaBotones;
+            private readonly Button botonSi;
+            private bool moviendo;
+            private int escapes;
+            private DateTime ultimoEscape = DateTime.MinValue;
+
+            [DllImport("user32.dll")]
+            private static extern bool ReleaseCapture();
+            [DllImport("user32.dll")]
+            private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+            public DialogoConfirmacionEscurridiza(string mensaje, string titulo, MessageBoxIcon tipoIcono)
+            {
+                Text = titulo;
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.CenterParent;
+                ShowInTaskbar = false;
+                ClientSize = new Size(520, 224);
+                BackColor = Color.FromArgb(17, 20, 27);
+                Font = new Font("Segoe UI", 10);
+                DoubleBuffered = true;
+                Paint += DibujarMarco;
+
+                Panel cabecera = new Panel { Location = new Point(1, 1), Size = new Size(518, 40), BackColor = Color.FromArgb(9, 12, 18) };
+                cabecera.MouseDown += ArrastrarVentana;
+                Controls.Add(cabecera);
+                Label marca = new Label { Text = "NEXUS  /  CONFIRMACIÓN", Location = new Point(17, 0), Size = new Size(430, 40), ForeColor = Color.FromArgb(203, 166, 104), Font = new Font("Segoe UI", 9, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
+                marca.MouseDown += ArrastrarVentana;
+                cabecera.Controls.Add(marca);
+                Button cerrar = new Button { Text = "×", Location = new Point(478, 5), Size = new Size(32, 30), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(9, 12, 18), ForeColor = Color.FromArgb(185, 190, 198), Font = new Font("Segoe UI", 14), DialogResult = DialogResult.Cancel, TabStop = false };
+                cerrar.FlatAppearance.BorderSize = 0;
+                cerrar.FlatAppearance.MouseOverBackColor = Color.FromArgb(133, 48, 45);
+                cerrar.Click += (sender, args) => Close();
+                cabecera.Controls.Add(cerrar);
+
+                Panel medallon = new Panel { Location = new Point(30, 69), Size = new Size(58, 58), BackColor = Color.Transparent };
+                medallon.Paint += (sender, args) => DibujarMedallon(args.Graphics, tipoIcono);
+                Controls.Add(medallon);
+
+                Label encabezado = new Label { Text = titulo.ToUpperInvariant(), Location = new Point(112, 61), Size = new Size(370, 31), ForeColor = Color.FromArgb(239, 221, 187), Font = new Font("Segoe UI Semibold", 13, FontStyle.Bold), BackColor = Color.Transparent };
+                Controls.Add(encabezado);
+                Label texto = new Label { Text = mensaje, Location = new Point(113, 96), Size = new Size(365, 32), ForeColor = Color.FromArgb(220, 222, 225), Font = new Font("Segoe UI", 10), BackColor = Color.Transparent };
+                Controls.Add(texto);
+                Label pista = new Label { Text = "ELIGE UNA OPCIÓN PARA CONTINUAR", Location = new Point(113, 128), Size = new Size(365, 20), ForeColor = Color.FromArgb(125, 133, 144), Font = new Font("Segoe UI", 8, FontStyle.Bold), BackColor = Color.Transparent };
+                Controls.Add(pista);
+
+                zonaBotones = new Panel { Location = new Point(1, 158), Size = new Size(518, 65), BackColor = Color.FromArgb(12, 15, 21), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+                zonaBotones.Paint += (sender, args) => { using (Pen linea = new Pen(Color.FromArgb(110, 137, 91, 58))) args.Graphics.DrawLine(linea, 0, 0, zonaBotones.Width, 0); };
+                Controls.Add(zonaBotones);
+
+                botonSi = new Button { Text = "SÍ", Location = new Point(110, 12), Size = new Size(130, 40), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(103, 43, 39), ForeColor = Color.FromArgb(250, 226, 186), Font = new Font("Segoe UI", 10, FontStyle.Bold), DialogResult = DialogResult.Yes, Cursor = Cursors.Hand };
+                botonSi.FlatAppearance.BorderColor = Color.FromArgb(193, 144, 76);
+                botonSi.FlatAppearance.BorderSize = 1;
+                botonSi.FlatAppearance.MouseOverBackColor = Color.FromArgb(129, 52, 44);
+                botonSi.MouseEnter += AlejarBotonSi;
+                botonSi.MouseMove += AlejarBotonSi;
+                zonaBotones.Controls.Add(botonSi);
+
+                Button botonNo = new Button { Text = "NO", Location = new Point(276, 12), Size = new Size(130, 40), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(34, 39, 48), ForeColor = Color.FromArgb(207, 211, 217), Font = new Font("Segoe UI", 10, FontStyle.Bold), DialogResult = DialogResult.No, Cursor = Cursors.Hand };
+                botonNo.FlatAppearance.BorderColor = Color.FromArgb(76, 83, 94);
+                botonNo.FlatAppearance.BorderSize = 1;
+                botonNo.FlatAppearance.MouseOverBackColor = Color.FromArgb(47, 54, 65);
+                zonaBotones.Controls.Add(botonNo);
+                AcceptButton = botonSi;
+                CancelButton = botonNo;
+            }
+
+            private void DibujarMarco(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (LinearGradientBrush fondo = new LinearGradientBrush(ClientRectangle, Color.FromArgb(24, 28, 37), Color.FromArgb(13, 16, 22), LinearGradientMode.Vertical))
+                    e.Graphics.FillRectangle(fondo, ClientRectangle);
+                using (Pen borde = new Pen(Color.FromArgb(140, 133, 91, 53), 1))
+                    e.Graphics.DrawRectangle(borde, 0, 0, Width - 1, Height - 1);
+                using (Pen acento = new Pen(Color.FromArgb(183, 62, 52), 2))
+                    e.Graphics.DrawLine(acento, 16, 40, 95, 40);
+            }
+
+            private static void DibujarMedallon(Graphics graphics, MessageBoxIcon tipoIcono)
+            {
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Color acento = tipoIcono == MessageBoxIcon.Warning ? Color.FromArgb(221, 151, 64) : Color.FromArgb(190, 76, 63);
+                using (Brush sombra = new SolidBrush(Color.FromArgb(50, 0, 0, 0))) graphics.FillEllipse(sombra, 4, 5, 50, 50);
+                using (Brush relleno = new LinearGradientBrush(new Rectangle(3, 3, 50, 50), Color.FromArgb(57, 43, 39), Color.FromArgb(24, 28, 36), LinearGradientMode.ForwardDiagonal)) graphics.FillEllipse(relleno, 3, 3, 50, 50);
+                using (Pen borde = new Pen(acento, 2)) graphics.DrawEllipse(borde, 4, 4, 48, 48);
+                using (Font simbolo = new Font("Georgia", 27, FontStyle.Bold))
+                using (Brush tinta = new SolidBrush(Color.FromArgb(239, 207, 145)))
+                using (StringFormat formato = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    graphics.DrawString(tipoIcono == MessageBoxIcon.Warning ? "!" : "?", simbolo, tinta, new Rectangle(4, 2, 48, 50), formato);
+            }
+
+            private void ArrastrarVentana(object sender, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+            }
+
+            private void AlejarBotonSi(object sender, EventArgs e)
+            {
+                if (moviendo || escapes >= 3 || DateTime.UtcNow < ultimoEscape.AddMilliseconds(220)) return;
+                moviendo = true;
+                ultimoEscape = DateTime.UtcNow;
+                Point cursor = zonaBotones.PointToClient(Cursor.Position);
+                Point actual = botonSi.Location;
+                Point[] pasos = { new Point(-26, 0), new Point(26, 0), new Point(0, -9), new Point(0, 9), new Point(-22, -7), new Point(22, -7), new Point(-22, 7), new Point(22, 7) };
+                Point mejor = actual;
+                double mayorDistancia = -1;
+                foreach (Point paso in pasos)
+                {
+                    int x = Math.Max(18, Math.Min(145, actual.X + paso.X));
+                    int y = Math.Max(8, Math.Min(22, actual.Y + paso.Y));
+                    double dx = (x + botonSi.Width / 2.0) - cursor.X;
+                    double dy = (y + botonSi.Height / 2.0) - cursor.Y;
+                    double distancia = dx * dx + dy * dy;
+                    if (distancia > mayorDistancia && (x != actual.X || y != actual.Y)) { mayorDistancia = distancia; mejor = new Point(x, y); }
+                }
+                botonSi.Location = mejor;
+                escapes++;
+                moviendo = false;
+            }
+        }
         private void SalirJuego()
         {
-            DialogResult respuesta = MessageBox.Show(
+            DialogResult respuesta = MostrarConfirmacionEscurridiza(
                 "¿Deseas abandonar NEXUS?",
                 "Salir del juego",
-                MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question
             );
 

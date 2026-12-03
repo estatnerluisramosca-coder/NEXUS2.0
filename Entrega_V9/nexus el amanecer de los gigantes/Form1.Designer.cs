@@ -1,4 +1,4 @@
-﻿namespace nexus_el_amanecer_de_los_gigantes
+namespace nexus_el_amanecer_de_los_gigantes
 {
     partial class Form1
     {
