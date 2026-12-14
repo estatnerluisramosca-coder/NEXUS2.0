@@ -897,6 +897,64 @@ namespace nexus_el_amanecer_de_los_gigantes
             );
         }
 
+        private void ConsultarProgresoMuralla()
+        {
+            using (Form dialogo = new Form { Text = "NEXUS | Progreso por muralla", StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(860, 560), BackColor = Color.FromArgb(17, 20, 27), Font = new Font("Segoe UI", 10) })
+            {
+                Label titulo = new Label { Text = "PROGRESO DE EXPEDICIONES POR MURALLA", Location = new Point(22, 18),
+                    Size = new Size(800, 30), ForeColor = Color.FromArgb(239, 221, 187), Font = new Font("Segoe UI", 13, FontStyle.Bold) };
+                dialogo.Controls.Add(titulo);
+
+                Label etiqueta = new Label { Text = "Selecciona la muralla:", Location = new Point(24, 66), Size = new Size(160, 25),
+                    ForeColor = Color.FromArgb(203, 166, 104), Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+                dialogo.Controls.Add(etiqueta);
+
+                ComboBox murallas = new ComboBox { Location = new Point(184, 62), Size = new Size(190, 30),
+                    DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 10) };
+                murallas.Items.AddRange(new object[] { "MARIA", "ROSE", "SINA" });
+                murallas.SelectedIndex = -1;
+                dialogo.Controls.Add(murallas);
+
+                Button buscar = new Button { Text = "CONSULTAR", Location = new Point(390, 60), Size = new Size(135, 32),
+                    BackColor = Color.FromArgb(103, 43, 39), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+                dialogo.Controls.Add(buscar);
+
+                DataGridView resultados = new DataGridView { Location = new Point(22, 112), Size = new Size(816, 420),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                    ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+                    AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = Color.FromArgb(20, 24, 32),
+                    ForeColor = Color.FromArgb(25, 25, 25), RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect };
+                dialogo.Controls.Add(resultados);
+
+                buscar.Click += (s, e) =>
+                {
+                    if (murallas.SelectedItem == null)
+                    {
+                        MessageBox.Show(dialogo, "Selecciona MARIA, ROSE o SINA.", "NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        murallas.Focus();
+                        return;
+                    }
+
+                    try
+                    {
+                        System.Data.DataTable datos = persistencia.ConsultarProgresoPorMuralla(murallas.SelectedItem.ToString());
+                        resultados.DataSource = datos;
+                        if (datos.Rows.Count == 0)
+                            MessageBox.Show(dialogo, "No se encontraron partidas para esa muralla.", "NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(dialogo, "No se pudo ejecutar la consulta de progreso.\n\nDetalle: " + ex.Message,
+                            "Error de consulta", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
+
+                dialogo.ShowDialog(this);
+            }
+        }
+
         private void RecargarPerfiles(int seleccionarId = 0)
         {
             if (comboPerfiles == null) return;
@@ -914,7 +972,7 @@ namespace nexus_el_amanecer_de_los_gigantes
             {
                 comboPerfiles.Items.Clear();
                 perfilActual = null;
-                MessageBox.Show("No se pudieron cargar los perfiles locales. Comprueba que haya espacio disponible y permisos de escritura.\n\nDetalle: " + ex.Message,
+                MessageBox.Show("No se pudieron cargar los perfiles desde SQL Server. Comprueba que la instancia esté iniciada y que NexusMemoria exista.\n\nDetalle: " + ex.Message,
                     "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -1113,7 +1171,7 @@ namespace nexus_el_amanecer_de_los_gigantes
                 if (!avisoPersistenciaMostrado)
                 {
                     avisoPersistenciaMostrado=true;
-                    MessageBox.Show("No se pudo guardar el progreso local. La partida seguirá abierta; revisa el espacio disponible y vuelve a guardar.\n\nDetalle: " + ex.Message,
+                    MessageBox.Show("No se pudo guardar el progreso en SQL Server. La partida seguirá abierta; comprueba la conexión y vuelve a guardar.\n\nDetalle: " + ex.Message,
                         "Error al guardar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
@@ -1827,7 +1885,7 @@ namespace nexus_el_amanecer_de_los_gigantes
                 {
                     partidaIdActual=0;
                     perfilIdPartidaActual=0;
-                    MessageBox.Show("No se pudo crear la partida local.\n\n" + ex.Message, "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("No se pudo crear la partida en SQL Server.\n\n" + ex.Message, "Persistencia NEXUS", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
 
