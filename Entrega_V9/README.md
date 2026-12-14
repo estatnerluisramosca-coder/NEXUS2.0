@@ -23,7 +23,7 @@ Release candidate `v1.0.0-rc.1` del videojuego NEXUS **El Amanecer de los Gigant
 1. Descarga o clona el repositorio y extrae el contenido si recibiste un ZIP.
 2. Inicia el servicio de SQL Server.
 3. Abre `BaseDatos/01_Crear_NexusMemoria.sql` en SSMS o Azure Data Studio y ejecútalo con una cuenta que pueda crear la base `NexusMemoria`.
-4. La configuración incluida usa `Data Source=localhost\SQLEXPRESS`, autenticación integrada de Windows y no contiene contraseñas. Si tu instancia tiene otro nombre, cambia `Data Source` en `nexus el amanecer de los gigantes/App.config` por el nombre local correcto.
+4. La configuración incluida usa `(localdb)\\MSSQLLocalDB` y autenticación integrada de Windows. Si usas SQL Server Express, cambia `Data Source` en `nexus el amanecer de los gigantes/App.config` por el nombre de tu instancia.
 5. Mantén el equipo de ejecución autorizado para conectarse a esa instancia. En el primer inicio, la aplicación consulta la base y muestra un mensaje de conexión si no está disponible.
 
 La base se crea con tablas vacías. No hay usuarios ni contraseñas de prueba preconfigurados: crea un perfil desde el botón **CREAR PERFIL**. Para QA, usa un nombre ficticio y único, por ejemplo `QA_RC1_01`.
