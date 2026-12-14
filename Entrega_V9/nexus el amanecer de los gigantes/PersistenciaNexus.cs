@@ -240,7 +240,10 @@ namespace nexus_el_amanecer_de_los_gigantes
                               FechaActualizacion=SYSUTCDATETIME()
                               WHERE PartidaId=@PartidaId AND PerfilId=@PerfilId;", conexion, transaccion))
                         {
-                            AgregarEstadoPartida(comando, partida.PerfilId, partida);
+                            Cadete parametrosCadete = new Cadete(partida.Perfil ?? "Cadete");
+                            parametrosCadete.RestaurarEstado(partida.Salud, partida.Energia, partida.Ataque, partida.Experiencia,
+                                partida.Escudos, partida.Materiales, partida.Suministros, partida.Inventario);
+                            AgregarEstadoPartida(comando, partida.PerfilId, parametrosCadete);
                             comando.Parameters.Add("@Muralla", SqlDbType.VarChar, 10).Value = partida.Muralla;
                             comando.Parameters.Add("@Nivel", SqlDbType.Int).Value = partida.Nivel;
                             comando.Parameters.Add("@Eliminaciones", SqlDbType.Int).Value = partida.Eliminaciones;
