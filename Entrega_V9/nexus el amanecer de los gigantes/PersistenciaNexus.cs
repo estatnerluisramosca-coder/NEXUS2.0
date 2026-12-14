@@ -296,10 +296,9 @@ namespace nexus_el_amanecer_de_los_gigantes
             DataTable resultado = new DataTable();
             using (SqlConnection conexion = ConexionNexus.Crear())
             using (SqlCommand comando = new SqlCommand(
-                @"SELECT p.Nombre AS Perfil, c.Salud, c.Energia, pa.Muralla, pa.Nivel,
+                @"SELECT p.Nombre AS Perfil, pa.Salud, pa.Energia, pa.Muralla, pa.Nivel,
                          pa.Eliminaciones, pa.FechaActualizacion AS UltimoGuardado
                   FROM dbo.Perfiles AS p
-                  INNER JOIN dbo.Cadetes AS c ON c.PerfilId = p.PerfilId
                   INNER JOIN dbo.Partidas AS pa ON pa.PerfilId = p.PerfilId
                   WHERE pa.Muralla = @Muralla
                   ORDER BY pa.FechaActualizacion DESC;", conexion))
