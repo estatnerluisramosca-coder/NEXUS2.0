@@ -890,11 +890,10 @@ namespace nexus_el_amanecer_de_los_gigantes
             panelPrincipal.Controls.Add(crearPerfil);
             RecargarPerfiles();
 
-            CrearEtiqueta(
-                "LUCHA  •  EXPLORA  •  SOBREVIVE",
-                850, 675, 400, 25,
-                11, Color.White, FontStyle.Italic
-            );
+            Button consultarProgreso = new Button { Text="CONSULTAR PROGRESO", Location=new Point(1080,670), Size=new Size(170,31), BackColor=Color.FromArgb(75,48,38), ForeColor=Color.White, Font=new Font("Segoe UI",8,FontStyle.Bold), FlatStyle=FlatStyle.Flat };
+            consultarProgreso.Click += (s,e) => ConsultarProgresoMuralla();
+            panelPrincipal.Controls.Add(consultarProgreso);
+            CrearEtiqueta("LUCHA  •  EXPLORA  •  SOBREVIVE", 830, 674, 240, 20, 9, Color.White, FontStyle.Italic);
         }
 
         private void ConsultarProgresoMuralla()
