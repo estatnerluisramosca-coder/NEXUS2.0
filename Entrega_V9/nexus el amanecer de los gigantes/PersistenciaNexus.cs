@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Data;
+using System.Data.SqlClient;
 using System.Linq;
-using System.Xml.Serialization;
+using System.Configuration;
 
 namespace nexus_el_amanecer_de_los_gigantes
 {
@@ -41,37 +42,46 @@ namespace nexus_el_amanecer_de_los_gigantes
         public override string ToString() { return Descripcion; }
     }
 
-    public sealed class BaseDatosNexus
+    internal static class ConexionNexus
     {
-        public List<PerfilNexus> Perfiles { get; set; }
-        public List<PartidaNexus> Partidas { get; set; }
-        public BaseDatosNexus() { Perfiles = new List<PerfilNexus>(); Partidas = new List<PartidaNexus>(); }
+        public static SqlConnection Crear()
+        {
+            ConnectionStringSettings ajustes = ConfigurationManager.ConnectionStrings["NexusDb"];
+            if (ajustes == null || String.IsNullOrWhiteSpace(ajustes.ConnectionString))
+                throw new InvalidOperationException("No se encontró la cadena de conexión NexusDb en App.config.");
+            return new SqlConnection(ajustes.ConnectionString);
+        }
+
+        public static void Abrir(SqlConnection conexion)
+        {
+            try { conexion.Open(); }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("No se pudo conectar con SQL Server. Comprueba que el servicio esté iniciado y que exista la base NexusMemoria.", ex);
+            }
+        }
     }
 
     public sealed class PersistenciaNexus
     {
-        private readonly string rutaDatos;
-        private readonly object sincronizacion = new object();
-        private readonly XmlSerializer serializador = new XmlSerializer(typeof(BaseDatosNexus));
-
-        public PersistenciaNexus()
-        {
-            string carpeta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NEXUS");
-            Directory.CreateDirectory(carpeta);
-            rutaDatos = Path.Combine(carpeta, "partidas.xml");
-            if (!File.Exists(rutaDatos)) GuardarBase(new BaseDatosNexus());
-        }
-
         public void VerificarConexion()
         {
-            lock (sincronizacion) CargarBase();
+            using (SqlConnection conexion = ConexionNexus.Crear())
+                ConexionNexus.Abrir(conexion);
         }
 
         public List<PerfilNexus> ObtenerPerfiles()
         {
-            lock (sincronizacion)
-                return CargarBase().Perfiles.OrderBy(p => p.Nombre, StringComparer.CurrentCultureIgnoreCase)
-                    .Select(p => new PerfilNexus { Id = p.Id, Nombre = p.Nombre }).ToList();
+            List<PerfilNexus> perfiles = new List<PerfilNexus>();
+            using (SqlConnection conexion = ConexionNexus.Crear())
+            using (SqlCommand comando = new SqlCommand("SELECT PerfilId, Nombre FROM dbo.Perfiles ORDER BY Nombre;", conexion))
+            {
+                ConexionNexus.Abrir(conexion);
+                using (SqlDataReader lector = comando.ExecuteReader())
+                    while (lector.Read())
+                        perfiles.Add(new PerfilNexus { Id = lector.GetInt32(0), Nombre = lector.GetString(1) });
+            }
+            return perfiles;
         }
 
         public PerfilNexus CrearPerfil(string nombre)
@@ -79,118 +89,302 @@ namespace nexus_el_amanecer_de_los_gigantes
             if (String.IsNullOrWhiteSpace(nombre)) throw new ArgumentException("Escribe un nombre para el perfil.");
             nombre = nombre.Trim();
             if (nombre.Length > 60) throw new ArgumentException("El nombre no puede superar 60 caracteres.");
-            lock (sincronizacion)
+
+            using (SqlConnection conexion = ConexionNexus.Crear())
             {
-                BaseDatosNexus datos = CargarBase();
-                if (datos.Perfiles.Any(p => String.Equals(p.Nombre, nombre, StringComparison.CurrentCultureIgnoreCase)))
-                    throw new InvalidOperationException("Ya existe un perfil con ese nombre.");
-                int id = datos.Perfiles.Count == 0 ? 1 : datos.Perfiles.Max(p => p.Id) + 1;
-                PerfilNexus perfil = new PerfilNexus { Id = id, Nombre = nombre };
-                datos.Perfiles.Add(perfil);
-                GuardarBase(datos);
-                return new PerfilNexus { Id = perfil.Id, Nombre = perfil.Nombre };
+                ConexionNexus.Abrir(conexion);
+                using (SqlTransaction transaccion = conexion.BeginTransaction())
+                {
+                    try
+                    {
+                        int id;
+                        using (SqlCommand comando = new SqlCommand(
+                            "INSERT INTO dbo.Perfiles (Nombre) VALUES (@Nombre); SELECT CAST(SCOPE_IDENTITY() AS INT);",
+                            conexion, transaccion))
+                        {
+                            comando.Parameters.Add("@Nombre", SqlDbType.NVarChar, 60).Value = nombre;
+                            id = (int)comando.ExecuteScalar();
+                        }
+
+                        using (SqlCommand comando = new SqlCommand(
+                            "INSERT INTO dbo.Cadetes (PerfilId, Nombre) VALUES (@PerfilId, @Nombre);",
+                            conexion, transaccion))
+                        {
+                            comando.Parameters.Add("@PerfilId", SqlDbType.Int).Value = id;
+                            comando.Parameters.Add("@Nombre", SqlDbType.NVarChar, 60).Value = nombre;
+                            comando.ExecuteNonQuery();
+                        }
+
+                        transaccion.Commit();
+                        return new PerfilNexus { Id = id, Nombre = nombre };
+                    }
+                    catch
+                    {
+                        transaccion.Rollback();
+                        throw;
+                    }
+                }
             }
         }
 
         public List<PartidaNexus> ObtenerPartidas(int perfilId, bool incluirTerminadas)
         {
-            lock (sincronizacion)
-                return CargarBase().Partidas.Where(p => p.PerfilId == perfilId && (incluirTerminadas || !p.Terminada))
-                    .OrderByDescending(p => p.Actualizada).Select(CopiarPartida).ToList();
+            List<PartidaNexus> partidas = new List<PartidaNexus>();
+            using (SqlConnection conexion = ConexionNexus.Crear())
+            {
+                ConexionNexus.Abrir(conexion);
+                using (SqlCommand comando = new SqlCommand(
+                    @"SELECT PartidaId, PerfilId, Muralla, Salud, Energia, Ataque, Experiencia, Escudos,
+                             Materiales, Suministros, Nivel, Eliminaciones, ExperienciaOleada, TiempoOleada,
+                             Fila, Columna, JefeDerrotado, Terminada, CasillasProcesadas, FechaActualizacion
+                      FROM dbo.Partidas
+                      WHERE PerfilId = @PerfilId AND (@IncluirTerminadas = 1 OR Terminada = 0)
+                      ORDER BY FechaActualizacion DESC;", conexion))
+                {
+                    comando.Parameters.Add("@PerfilId", SqlDbType.Int).Value = perfilId;
+                    comando.Parameters.Add("@IncluirTerminadas", SqlDbType.Bit).Value = incluirTerminadas;
+                    using (SqlDataReader lector = comando.ExecuteReader())
+                    {
+                        while (lector.Read())
+                        {
+                            partidas.Add(new PartidaNexus
+                            {
+                                Id = lector.GetInt32(0), PerfilId = lector.GetInt32(1), Muralla = lector.GetString(2),
+                                Salud = lector.GetInt32(3), Energia = lector.GetInt32(4), Ataque = lector.GetInt32(5),
+                                Experiencia = lector.GetInt32(6), Escudos = lector.GetInt32(7), Materiales = lector.GetInt32(8),
+                                Suministros = lector.GetInt32(9), Nivel = lector.GetInt32(10), Eliminaciones = lector.GetInt32(11),
+                                ExperienciaOleada = lector.GetInt32(12), TiempoOleada = lector.GetInt32(13),
+                                Fila = lector.GetInt32(14), Columna = lector.GetInt32(15), JefeDerrotado = lector.GetBoolean(16),
+                                Terminada = lector.GetBoolean(17), CasillasProcesadas = lector.GetString(18),
+                                Actualizada = lector.GetDateTime(19), Inventario = new List<string>()
+                            });
+                        }
+                    }
+                }
+
+                foreach (PartidaNexus partida in partidas)
+                {
+                    using (SqlCommand comando = new SqlCommand(
+                        "SELECT Nombre FROM dbo.Inventario WHERE PartidaId = @PartidaId ORDER BY InventarioId;", conexion))
+                    {
+                        comando.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partida.Id;
+                        using (SqlDataReader lector = comando.ExecuteReader())
+                            while (lector.Read()) partida.Inventario.Add(lector.GetString(0));
+                    }
+                }
+            }
+
+            return partidas;
         }
 
         public int CrearPartida(int perfilId, Cadete cadete, string muralla)
         {
             if (cadete == null) throw new ArgumentNullException("cadete");
-            lock (sincronizacion)
+            ValidarMuralla(muralla);
+
+            using (SqlConnection conexion = ConexionNexus.Crear())
             {
-                BaseDatosNexus datos = CargarBase();
-                PerfilNexus perfil = datos.Perfiles.FirstOrDefault(p => p.Id == perfilId);
-                if (perfil == null) throw new InvalidOperationException("No se encontró el perfil activo.");
-                int id = datos.Partidas.Count == 0 ? 1 : datos.Partidas.Max(p => p.Id) + 1;
-                datos.Partidas.Add(new PartidaNexus
+                ConexionNexus.Abrir(conexion);
+                using (SqlTransaction transaccion = conexion.BeginTransaction())
                 {
-                    Id = id, PerfilId = perfilId, Perfil = perfil.Nombre, Muralla = muralla,
-                    Salud = cadete.Salud, Energia = cadete.Energia, Ataque = cadete.Ataque, Experiencia = cadete.Experiencia,
-                    Escudos = cadete.Escudos, Materiales = cadete.Materiales, Suministros = cadete.Suministros,
-                    Nivel = 1, Eliminaciones = 0, ExperienciaOleada = 0, TiempoOleada = 0, Fila = 1, Columna = 1,
-                    JefeDerrotado = false, Terminada = false, CasillasProcesadas = "", Actualizada = DateTime.Now,
-                    Inventario = new List<string>(cadete.Inventario ?? new List<string>())
-                });
-                GuardarBase(datos);
-                return id;
+                    try
+                    {
+                        int id;
+                        using (SqlCommand comando = new SqlCommand(
+                            @"INSERT INTO dbo.Partidas
+                              (PerfilId, Muralla, Salud, Energia, Ataque, Experiencia, Escudos, Materiales, Suministros,
+                               Nivel, Eliminaciones, ExperienciaOleada, TiempoOleada, Fila, Columna, JefeDerrotado,
+                               Terminada, CasillasProcesadas)
+                              VALUES
+                              (@PerfilId, @Muralla, @Salud, @Energia, @Ataque, @Experiencia, @Escudos, @Materiales, @Suministros,
+                               1, 0, 0, 0, 1, 1, 0, 0, N'');
+                              SELECT CAST(SCOPE_IDENTITY() AS INT);", conexion, transaccion))
+                        {
+                            AgregarEstadoPartida(comando, perfilId, cadete);
+                            comando.Parameters.Add("@Muralla", SqlDbType.VarChar, 10).Value = muralla;
+                            id = (int)comando.ExecuteScalar();
+                        }
+
+                        GuardarCadete(conexion, transaccion, perfilId, cadete);
+                        ReemplazarInventario(conexion, transaccion, id, cadete.Inventario);
+                        RegistrarEvento(conexion, transaccion, id, "Nueva partida creada");
+                        transaccion.Commit();
+                        return id;
+                    }
+                    catch
+                    {
+                        transaccion.Rollback();
+                        throw;
+                    }
+                }
             }
         }
 
         public void Guardar(PartidaNexus partida)
         {
             if (partida == null) throw new ArgumentNullException("partida");
-            lock (sincronizacion)
+            ValidarMuralla(partida.Muralla);
+            using (SqlConnection conexion = ConexionNexus.Crear())
             {
-                BaseDatosNexus datos = CargarBase();
-                PartidaNexus existente = datos.Partidas.FirstOrDefault(p => p.Id == partida.Id && p.PerfilId == partida.PerfilId);
-                if (existente == null) throw new InvalidOperationException("La partida no existe o pertenece a otro perfil.");
-                existente.Perfil = partida.Perfil; existente.Muralla = partida.Muralla;
-                existente.Salud = partida.Salud; existente.Energia = partida.Energia; existente.Ataque = partida.Ataque;
-                existente.Experiencia = partida.Experiencia; existente.Escudos = partida.Escudos; existente.Materiales = partida.Materiales;
-                existente.Suministros = partida.Suministros; existente.Nivel = partida.Nivel; existente.Eliminaciones = partida.Eliminaciones;
-                existente.ExperienciaOleada = partida.ExperienciaOleada; existente.TiempoOleada = partida.TiempoOleada;
-                existente.Fila = partida.Fila; existente.Columna = partida.Columna; existente.JefeDerrotado = partida.JefeDerrotado;
-                existente.Terminada = partida.Terminada; existente.CasillasProcesadas = partida.CasillasProcesadas ?? "";
-                existente.Inventario = new List<string>(partida.Inventario ?? new List<string>());
-                existente.Actualizada = DateTime.Now;
-                GuardarBase(datos);
+                ConexionNexus.Abrir(conexion);
+                using (SqlTransaction transaccion = conexion.BeginTransaction())
+                {
+                    try
+                    {
+                        using (SqlCommand comando = new SqlCommand(
+                            @"UPDATE dbo.Partidas SET Muralla=@Muralla, Salud=@Salud, Energia=@Energia, Ataque=@Ataque,
+                              Experiencia=@Experiencia, Escudos=@Escudos, Materiales=@Materiales, Suministros=@Suministros,
+                              Nivel=@Nivel, Eliminaciones=@Eliminaciones, ExperienciaOleada=@ExperienciaOleada,
+                              TiempoOleada=@TiempoOleada, Fila=@Fila, Columna=@Columna, JefeDerrotado=@JefeDerrotado,
+                              Terminada=@Terminada, CasillasProcesadas=@CasillasProcesadas,
+                              FechaActualizacion=SYSUTCDATETIME()
+                              WHERE PartidaId=@PartidaId AND PerfilId=@PerfilId;", conexion, transaccion))
+                        {
+                            AgregarEstadoPartida(comando, partida.PerfilId, partida);
+                            comando.Parameters.Add("@Muralla", SqlDbType.VarChar, 10).Value = partida.Muralla;
+                            comando.Parameters.Add("@Nivel", SqlDbType.Int).Value = partida.Nivel;
+                            comando.Parameters.Add("@Eliminaciones", SqlDbType.Int).Value = partida.Eliminaciones;
+                            comando.Parameters.Add("@ExperienciaOleada", SqlDbType.Int).Value = partida.ExperienciaOleada;
+                            comando.Parameters.Add("@TiempoOleada", SqlDbType.Int).Value = partida.TiempoOleada;
+                            comando.Parameters.Add("@Fila", SqlDbType.Int).Value = partida.Fila;
+                            comando.Parameters.Add("@Columna", SqlDbType.Int).Value = partida.Columna;
+                            comando.Parameters.Add("@JefeDerrotado", SqlDbType.Bit).Value = partida.JefeDerrotado;
+                            comando.Parameters.Add("@Terminada", SqlDbType.Bit).Value = partida.Terminada;
+                            comando.Parameters.Add("@CasillasProcesadas", SqlDbType.NVarChar, 500).Value = partida.CasillasProcesadas ?? "";
+                            comando.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partida.Id;
+                            if (comando.ExecuteNonQuery() != 1)
+                                throw new InvalidOperationException("La partida no existe o no pertenece al perfil activo.");
+                        }
+
+                        Cadete cadete = new Cadete(partida.Perfil ?? "Cadete");
+                        cadete.RestaurarEstado(partida.Salud, partida.Energia, partida.Ataque, partida.Experiencia,
+                            partida.Escudos, partida.Materiales, partida.Suministros, partida.Inventario);
+                        GuardarCadete(conexion, transaccion, partida.PerfilId, cadete);
+                        ReemplazarInventario(conexion, transaccion, partida.Id, partida.Inventario);
+                        RegistrarEvento(conexion, transaccion, partida.Id, "Progreso guardado");
+                        transaccion.Commit();
+                    }
+                    catch
+                    {
+                        transaccion.Rollback();
+                        throw;
+                    }
+                }
             }
         }
 
         public void EliminarPartida(int partidaId, int perfilId)
         {
-            lock (sincronizacion)
+            using (SqlConnection conexion = ConexionNexus.Crear())
+            using (SqlCommand comando = new SqlCommand(
+                "DELETE FROM dbo.Partidas WHERE PartidaId = @PartidaId AND PerfilId = @PerfilId;", conexion))
             {
-                BaseDatosNexus datos = CargarBase();
-                datos.Partidas.RemoveAll(p => p.Id == partidaId && p.PerfilId == perfilId);
-                GuardarBase(datos);
+                comando.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partidaId;
+                comando.Parameters.Add("@PerfilId", SqlDbType.Int).Value = perfilId;
+                ConexionNexus.Abrir(conexion);
+                if (comando.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("La partida no existe o ya fue eliminada.");
             }
         }
 
-        private BaseDatosNexus CargarBase()
+        public DataTable ConsultarProgresoPorMuralla(string muralla)
         {
-            if (!File.Exists(rutaDatos)) return new BaseDatosNexus();
-            using (FileStream archivo = File.OpenRead(rutaDatos))
+            if (String.IsNullOrWhiteSpace(muralla))
+                throw new ArgumentException("Selecciona una muralla para consultar el progreso.");
+
+            ValidarMuralla(muralla);
+            DataTable resultado = new DataTable();
+            using (SqlConnection conexion = ConexionNexus.Crear())
+            using (SqlCommand comando = new SqlCommand(
+                @"SELECT p.Nombre AS Perfil, c.Salud, c.Energia, pa.Muralla, pa.Nivel,
+                         pa.Eliminaciones, pa.FechaActualizacion AS UltimoGuardado
+                  FROM dbo.Perfiles AS p
+                  INNER JOIN dbo.Cadetes AS c ON c.PerfilId = p.PerfilId
+                  INNER JOIN dbo.Partidas AS pa ON pa.PerfilId = p.PerfilId
+                  WHERE pa.Muralla = @Muralla
+                  ORDER BY pa.FechaActualizacion DESC;", conexion))
             {
-                BaseDatosNexus datos = serializador.Deserialize(archivo) as BaseDatosNexus;
-                if (datos == null) return new BaseDatosNexus();
-                if (datos.Perfiles == null) datos.Perfiles = new List<PerfilNexus>();
-                if (datos.Partidas == null) datos.Partidas = new List<PartidaNexus>();
-                foreach (PartidaNexus partida in datos.Partidas) if (partida.Inventario == null) partida.Inventario = new List<string>();
-                return datos;
+                comando.Parameters.Add("@Muralla", SqlDbType.VarChar, 10).Value = muralla;
+                ConexionNexus.Abrir(conexion);
+                using (SqlDataReader lector = comando.ExecuteReader()) resultado.Load(lector);
+            }
+            return resultado;
+        }
+
+        private static void GuardarCadete(SqlConnection conexion, SqlTransaction transaccion, int perfilId, Cadete cadete)
+        {
+            using (SqlCommand comando = new SqlCommand(
+                @"UPDATE dbo.Cadetes SET Nombre=@Nombre, Salud=@Salud, Energia=@Energia, Ataque=@Ataque,
+                    Experiencia=@Experiencia, Escudos=@Escudos, Materiales=@Materiales, Suministros=@Suministros,
+                    FechaActualizacion=SYSUTCDATETIME()
+                  WHERE PerfilId=@PerfilId;
+                  IF @@ROWCOUNT = 0
+                    INSERT INTO dbo.Cadetes (PerfilId, Nombre, Salud, Energia, Ataque, Experiencia, Escudos, Materiales, Suministros)
+                    VALUES (@PerfilId, @Nombre, @Salud, @Energia, @Ataque, @Experiencia, @Escudos, @Materiales, @Suministros);",
+                conexion, transaccion))
+            {
+                comando.Parameters.Add("@PerfilId", SqlDbType.Int).Value = perfilId;
+                comando.Parameters.Add("@Nombre", SqlDbType.NVarChar, 60).Value = cadete.Nombre;
+                comando.Parameters.Add("@Salud", SqlDbType.Int).Value = cadete.Salud;
+                comando.Parameters.Add("@Energia", SqlDbType.Int).Value = cadete.Energia;
+                comando.Parameters.Add("@Ataque", SqlDbType.Int).Value = cadete.Ataque;
+                comando.Parameters.Add("@Experiencia", SqlDbType.Int).Value = cadete.Experiencia;
+                comando.Parameters.Add("@Escudos", SqlDbType.Int).Value = cadete.Escudos;
+                comando.Parameters.Add("@Materiales", SqlDbType.Int).Value = cadete.Materiales;
+                comando.Parameters.Add("@Suministros", SqlDbType.Int).Value = cadete.Suministros;
+                comando.ExecuteNonQuery();
             }
         }
 
-        private void GuardarBase(BaseDatosNexus datos)
+        private static void AgregarEstadoPartida(SqlCommand comando, int perfilId, Cadete cadete)
         {
-            string temporal = rutaDatos + ".tmp";
-            using (FileStream archivo = File.Create(temporal)) serializador.Serialize(archivo, datos);
-            if (File.Exists(rutaDatos))
-            {
-                string respaldo = rutaDatos + ".bak";
-                if (File.Exists(respaldo)) File.Delete(respaldo);
-                File.Replace(temporal, rutaDatos, respaldo);
-            }
-            else File.Move(temporal, rutaDatos);
+            comando.Parameters.Add("@PerfilId", SqlDbType.Int).Value = perfilId;
+            comando.Parameters.Add("@Salud", SqlDbType.Int).Value = cadete.Salud;
+            comando.Parameters.Add("@Energia", SqlDbType.Int).Value = cadete.Energia;
+            comando.Parameters.Add("@Ataque", SqlDbType.Int).Value = cadete.Ataque;
+            comando.Parameters.Add("@Experiencia", SqlDbType.Int).Value = cadete.Experiencia;
+            comando.Parameters.Add("@Escudos", SqlDbType.Int).Value = cadete.Escudos;
+            comando.Parameters.Add("@Materiales", SqlDbType.Int).Value = cadete.Materiales;
+            comando.Parameters.Add("@Suministros", SqlDbType.Int).Value = cadete.Suministros;
         }
 
-        private static PartidaNexus CopiarPartida(PartidaNexus p)
+        private static void ReemplazarInventario(SqlConnection conexion, SqlTransaction transaccion, int partidaId, IEnumerable<string> objetos)
         {
-            return new PartidaNexus
+            using (SqlCommand borrar = new SqlCommand("DELETE FROM dbo.Inventario WHERE PartidaId=@PartidaId;", conexion, transaccion))
             {
-                Id=p.Id, PerfilId=p.PerfilId, Perfil=p.Perfil, Muralla=p.Muralla, Salud=p.Salud, Energia=p.Energia,
-                Ataque=p.Ataque, Experiencia=p.Experiencia, Escudos=p.Escudos, Materiales=p.Materiales, Suministros=p.Suministros,
-                Nivel=p.Nivel, Eliminaciones=p.Eliminaciones, ExperienciaOleada=p.ExperienciaOleada, TiempoOleada=p.TiempoOleada,
-                Fila=p.Fila, Columna=p.Columna, JefeDerrotado=p.JefeDerrotado, Terminada=p.Terminada,
-                CasillasProcesadas=p.CasillasProcesadas, Actualizada=p.Actualizada,
-                Inventario=new List<string>(p.Inventario ?? new List<string>())
-            };
+                borrar.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partidaId;
+                borrar.ExecuteNonQuery();
+            }
+
+            if (objetos == null) return;
+            foreach (string objeto in objetos)
+            {
+                if (String.IsNullOrWhiteSpace(objeto)) continue;
+                using (SqlCommand insertar = new SqlCommand(
+                    "INSERT INTO dbo.Inventario (PartidaId, Nombre) VALUES (@PartidaId, @Nombre);", conexion, transaccion))
+                {
+                    insertar.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partidaId;
+                    insertar.Parameters.Add("@Nombre", SqlDbType.NVarChar, 120).Value = objeto.Trim();
+                    insertar.ExecuteNonQuery();
+                }
+            }
+        }
+
+        private static void RegistrarEvento(SqlConnection conexion, SqlTransaction transaccion, int partidaId, string evento)
+        {
+            using (SqlCommand comando = new SqlCommand(
+                "INSERT INTO dbo.EventosPartida (PartidaId, Evento) VALUES (@PartidaId, @Evento);", conexion, transaccion))
+            {
+                comando.Parameters.Add("@PartidaId", SqlDbType.Int).Value = partidaId;
+                comando.Parameters.Add("@Evento", SqlDbType.NVarChar, 240).Value = evento;
+                comando.ExecuteNonQuery();
+            }
+        }
+
+        private static void ValidarMuralla(string muralla)
+        {
+            if (!new[] { "MARIA", "ROSE", "SINA" }.Contains(muralla))
+                throw new ArgumentException("La muralla debe ser MARIA, ROSE o SINA.");
         }
     }
 }
