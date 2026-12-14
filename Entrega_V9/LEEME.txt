@@ -10,7 +10,7 @@ CONTENIDO
 PARA ABRIR Y COMPILAR
 1. Extrae el ZIP en una carpeta.
 2. Antes de jugar, ejecuta BaseDatos/01_Crear_NexusMemoria.sql en SQL Server Management Studio o Azure Data Studio.
-3. Si usas otra instancia, ajusta la conexión NexusDb en “nexus el amanecer de los gigantes/App.config”. La configuración inicial usa el servidor local “localhost” con autenticación integrada.
+3. Si usas otra instancia, ajusta la conexión NexusDb en “nexus el amanecer de los gigantes/App.config”. La configuración inicial usa SQL Server LocalDB “(localdb)\MSSQLLocalDB” con autenticación integrada de Windows.
 4. Abre “nexus el amanecer de los gigantes.slnx” con Visual Studio 2022.
 5. Si Visual Studio solicita componentes, instala el paquete de desarrollo de .NET Framework 4.7.2 y el soporte de Windows Forms.
 6. Selecciona Release y compila la solución.
