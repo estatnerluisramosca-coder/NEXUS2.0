@@ -4,7 +4,7 @@
 
 1. Instala o inicia SQL Server LocalDB, SQL Server Express o una instancia compatible.
 2. Abre `01_Crear_NexusMemoria.sql` en SQL Server Management Studio o Azure Data Studio y ejecútalo con una cuenta que pueda crear la base `NexusMemoria`.
-3. Comprueba la cadena `NexusDb` en `nexus el amanecer de los gigantes/App.config`. El valor inicial usa `(localdb)\\MSSQLLocalDB` y autenticación integrada de Windows. Si usas otra instancia, cambia `Data Source` en `App.config`.
+3. Comprueba la cadena `NexusDb` en `nexus el amanecer de los gigantes/App.config`. El valor inicial usa `(localdb)\MSSQLLocalDB` y autenticación integrada de Windows. Si usas otra instancia, cambia `Data Source` en `App.config`.
 4. Abre la solución con Visual Studio 2022 y compílala en Release.
 
 La aplicación no crea bases de datos silenciosamente. Si SQL Server no está disponible, muestra el error y deja la partida en pantalla para que se pueda corregir la conexión y volver a guardar.
